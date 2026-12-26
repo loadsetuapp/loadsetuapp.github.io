@@ -1,0 +1,82 @@
+rules_version = '2';
+// LoadSetu – Firestore security rules. Paste in Firebase Console → Firestore Database → Rules → Publish.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function isAdmin() { return signedIn() && exists(/databases/$(database)/documents/admins/$(me())); }
+    function myRole() { return get(/databases/$(database)/documents/users/$(me())).data.role; }
+    function unchanged(f) { return request.resource.data[f] == resource.data[f]; }
+
+    // Admins are added by hand in the Firebase console (document id = user id)
+    match /admins/{uid} {
+      allow get: if signedIn() && me() == uid;
+      allow list, write: if false;
+    }
+    // Customer / transporter profiles
+    match /users/{uid} {
+      allow read: if signedIn() && (me() == uid || isAdmin());
+      allow create: if signedIn() && me() == uid && request.resource.data.tier == 1
+                    && request.resource.data.role in ['customer', 'transporter'];
+      allow update: if isAdmin() || (signedIn() && me() == uid && unchanged('tier') && unchanged('role'));
+      allow delete: if isAdmin();
+    }
+    // Platform fee rules – everyone signed in reads, only admin writes
+    match /config/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    // Loads posted by customers – open loads visible to all signed-in users
+    match /loads/{id} {
+      allow read: if signedIn() && (resource.data.status == 'open' || resource.data.customerId == me() || isAdmin());
+      allow create: if signedIn() && request.resource.data.customerId == me() && myRole() == 'customer'
+                    && request.resource.data.status == 'open';
+      allow update: if isAdmin() || (signedIn() && resource.data.customerId == me() && unchanged('customerId'));
+      allow delete: if isAdmin();
+    }
+    // Quotes – visible to the transporter who sent it and the customer of the load
+    match /quotes/{id} {
+      allow read: if signedIn() && (resource.data.transporterId == me() || resource.data.customerId == me() || isAdmin());
+      allow create: if signedIn() && request.resource.data.transporterId == me() && myRole() == 'transporter'
+                    && request.resource.data.status == 'pending';
+      allow update: if isAdmin()
+                    || (signedIn() && resource.data.customerId == me() && unchanged('freight') && unchanged('transporterId'))
+                    || (signedIn() && resource.data.transporterId == me() && resource.data.status == 'pending' && unchanged('customerId'));
+      allow delete: if isAdmin();
+    }
+    // Bookings – only the two parties and admin. Fees and freight can be changed only by admin.
+    match /bookings/{id} {
+      allow read: if signedIn() && (resource.data.customerId == me() || resource.data.transporterId == me() || isAdmin());
+      allow create: if signedIn() && request.resource.data.customerId == me()
+                    && request.resource.data.status in ['confirmed', 'requested']
+                    && request.resource.data.feeStatus.customer == 'due' && request.resource.data.feeStatus.transporter == 'due';
+      allow update: if isAdmin() || (signedIn()
+                    && (resource.data.customerId == me() || resource.data.transporterId == me())
+                    && unchanged('feeStatus') && unchanged('feeCustomer') && unchanged('feeTransporter')
+                    && unchanged('freight') && unchanged('customerId') && unchanged('transporterId'));
+      allow delete: if isAdmin();
+    }
+    // Public tracking page – readable only by someone who has the secret link (no listing)
+    match /tracking/{token} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if signedIn() && request.resource.data.customerId == me();
+      allow update: if signedIn() && (resource.data.customerId == me() || resource.data.transporterId == me() || isAdmin())
+                    && unchanged('customerId') && unchanged('transporterId');
+      allow delete: if isAdmin();
+    }
+    // Transporter rate charts – all signed-in users can see active rates; each transporter manages their own
+    match /rates/{id} {
+      allow read: if signedIn() && (resource.data.active == true || resource.data.transporterId == me() || isAdmin());
+      allow create, update: if signedIn() && request.resource.data.transporterId == me() && myRole() == 'transporter'
+                            && (resource == null || resource.data.transporterId == me());
+      allow delete: if isAdmin() || (signedIn() && resource.data.transporterId == me());
+    }
+    // Audit log – anyone signed in can add their own entry; only admin reads
+    match /audit/{id} {
+      allow create: if signedIn() && request.resource.data.uid == me();
+      allow read: if isAdmin();
+      allow update, delete: if false;
+    }
+  }
+}
