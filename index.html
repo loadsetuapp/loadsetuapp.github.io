@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LoadSetu – Truck & Load Booking</title>
+<meta name="description" content="LoadSetu: post your load, get quotes from verified transporters, book a truck and track your goods live with GPS.">
+<meta name="theme-color" content="#e4002b">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{color-scheme:light;--bg:#fff;--ink:#111;--mute:#666;--line:#e3e3e3;--panel:#f5f5f5;--red:#e4002b;--green:#0a7d3c;--amber:#b26a00}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Archivo,system-ui,sans-serif;overflow-x:clip;padding-bottom:env(safe-area-inset-bottom)}
+h1,h2,h3{font-stretch:112%;font-weight:800;line-height:1.05;margin:0}
+button,input,select,textarea{font:inherit;color:inherit}
+input,select,textarea{width:100%;padding:11px 12px;border:1.5px solid var(--line);border-radius:8px;background:#fff;font-size:16px}
+input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid var(--red);outline-offset:1px}
+label{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
+.btn{min-height:44px;padding:10px 18px;border:0;border-radius:8px;background:var(--ink);color:#fff;font-weight:700;cursor:pointer}
+.btn.red{background:var(--red)}.btn.ghost{background:transparent;color:var(--ink);border:1.5px solid var(--line)}.btn.sm{min-height:36px;padding:6px 12px;font-size:14px}.btn.wide{width:100%}
+.btn:disabled{opacity:.45}
+.wrap{max-width:1240px;margin:0 auto;padding:0 16px}
+.scroll{overflow-x:auto}
+header{border-top:6px solid var(--ink);border-bottom:1px solid var(--line);position:sticky;top:0;background:#fff;z-index:500;padding-top:env(safe-area-inset-top)}
+.hb{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 16px;max-width:1240px;margin:0 auto}
+.logo{display:flex;align-items:center;gap:10px;font-weight:800;font-stretch:112%;font-size:20px}
+.logo img{width:38px;height:38px;border-radius:7px}.logo small{display:block;font-size:12px;font-weight:600;font-stretch:100%;color:var(--mute);line-height:1.1}
+.payee{display:flex;gap:12px;align-items:center;background:var(--panel);border-radius:10px;padding:12px;margin:10px 0}.payee img{width:44px;height:44px;border-radius:8px}
+#qr svg,#qr img{width:200px;height:200px;display:block;margin:8px auto}
+.tabs{display:flex;gap:4px;margin-left:auto;flex-wrap:wrap}
+.tabs a{padding:9px 13px;border-radius:8px;text-decoration:none;color:var(--mute);font-weight:700;font-size:15px;cursor:pointer}
+.tabs a.on{background:var(--ink);color:#fff}
+main{padding:22px 0 60px}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:26px;align-items:start}
+.title h1{font-size:clamp(30px,5vw,48px)}.title p{color:var(--mute);max-width:56ch;margin:10px 0 0}
+.card{border:1px solid var(--line);border-radius:12px;padding:18px;background:#fff}
+.card h3{font-size:20px;margin-bottom:6px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.sec{margin-top:30px}.sec>h2{font-size:26px;margin-bottom:12px;padding-top:12px;border-top:3px solid var(--ink)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.pill{display:inline-block;font-size:12px;font-weight:700;padding:3px 9px;border-radius:999px;background:var(--panel)}
+.pill.red{background:var(--red);color:#fff}.pill.g{background:var(--green);color:#fff}.pill.a{background:var(--amber);color:#fff}
+.muted{color:var(--mute)}.small{font-size:13px}
+.item{border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:10px}
+.item .top{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.route{font-weight:800;font-size:18px;font-stretch:108%}
+.kv{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--mute);margin-top:4px}.kv b{color:var(--ink);font-weight:700}
+.quote{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:10px 0;border-top:1px dashed var(--line);align-items:center}
+.empty{padding:22px;text-align:center;color:var(--mute);border:1.5px dashed var(--line);border-radius:12px}
+.note{font-size:13px;color:var(--mute);margin-top:8px}
+.feebox{background:var(--panel);border-radius:10px;padding:12px 14px;margin-top:12px;font-size:14px}.feebox b{font-size:18px}
+.steps{display:flex;margin:14px 0 6px;overflow-x:auto}
+.st{flex:1 0 88px;text-align:center;font-size:12px;color:var(--mute);position:relative;padding-top:24px}
+.st::before{content:"";position:absolute;top:7px;left:0;right:0;height:3px;background:var(--line)}
+.st::after{content:"";position:absolute;top:1px;left:calc(50% - 8px);width:16px;height:16px;border-radius:50%;background:#fff;border:3px solid var(--line)}
+.st.done{color:var(--ink);font-weight:700}.st.done::before{background:var(--ink)}.st.done::after{background:var(--ink);border-color:var(--ink)}
+.st.now::after{background:var(--red);border-color:var(--red)}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:3px solid var(--ink)}
+.kpi{padding:14px 12px 14px 0;border-bottom:1px solid var(--line)}
+.kpi b{display:block;font-size:clamp(24px,4vw,38px);font-stretch:112%;font-weight:800;line-height:1}.kpi span{font-size:13px;color:var(--mute)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top;white-space:nowrap}
+th{font-size:12px;color:var(--mute);font-weight:700}td.num,th.num{text-align:right}
+.dlg{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;place-items:center;z-index:1000;padding:14px}
+.dlg.on{display:grid}.dlg>.card{max-width:560px;width:100%;max-height:92vh;overflow:auto}
+.map{width:100%;height:320px;border-radius:10px;background:var(--panel)}
+.live{display:inline-flex;align-items:center;gap:6px;font-weight:700;color:var(--green)}.live::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--green);animation:pulse 1.4s infinite}
+@keyframes pulse{50%{opacity:.3}}
+#toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:#fff;padding:12px 18px;border-radius:10px;font-weight:700;opacity:0;transition:opacity .3s;pointer-events:none;z-index:2000;max-width:90vw;text-align:center}
+#toast.on{opacity:1}
+.login{max-width:420px;margin:40px auto}
+.or{text-align:center;color:var(--mute);font-size:13px;margin:14px 0}
+footer{padding:20px 16px 40px;border-top:1px solid var(--line);font-size:13px;color:var(--mute)}
+footer a{color:inherit}
+@media(max-width:860px){.hero{grid-template-columns:1fr}.grid3{grid-template-columns:1fr 1fr}.kpis{grid-template-columns:1fr 1fr}}
+@media(max-width:520px){.grid2,.grid3{grid-template-columns:1fr}.tabs a{padding:8px 10px;font-size:14px}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header><div class="hb">
+  <div class="logo"><img src="icons/icon-192.png" alt=""><div>LoadSetu<small id="byline">by Purushotam Bhardwaj</small></div></div>
+  <nav class="tabs" id="tabs"></nav>
+</div></header>
+<main class="wrap" id="app"><p class="muted">Loading LoadSetu…</p></main>
+<div class="dlg" id="dlg"><div class="card" id="dlgBody"></div></div>
+<div id="toast"></div>
+<div id="recaptcha"></div>
+<footer class="wrap">LoadSetu connects customers with independent transporters. Freight is agreed and paid directly between them; LoadSetu charges a platform fee. LoadSetu is not the carrier or insurer of the goods. · <a href="privacy.html">Privacy policy</a> · <a href="terms.html">Terms</a></footer>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script type="module" src="app.js"></script>
+<script>if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));</script>
+</body>
+</html>
