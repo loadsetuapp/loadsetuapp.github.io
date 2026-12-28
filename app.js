@@ -17,7 +17,7 @@ let toastT; const toast = m => { const t = $('toast'); t.textContent = m; t.clas
 
 const CITIES = { 'Delhi': [28.61, 77.21], 'Gurugram': [28.46, 77.03], 'Manesar': [28.36, 76.94], 'Noida': [28.54, 77.39], 'Faridabad': [28.41, 77.32], 'Ghaziabad': [28.67, 77.45], 'Bahadurgarh': [28.69, 76.92], 'Sonipat': [28.99, 77.02], 'Panipat': [29.39, 76.97], 'Karnal': [29.69, 76.99], 'Ambala': [30.38, 76.78], 'Rohtak': [28.89, 76.61], 'Hisar': [29.15, 75.72], 'Rewari': [28.2, 76.62], 'Bhiwadi': [28.21, 76.86], 'Neemrana': [27.99, 76.38], 'Jaipur': [26.91, 75.79], 'Chandigarh': [30.73, 76.78], 'Ludhiana': [30.9, 75.85], 'Jalandhar': [31.33, 75.58], 'Amritsar': [31.63, 74.87], 'Dehradun': [30.32, 78.03], 'Haridwar': [29.95, 78.16], 'Meerut': [28.98, 77.71], 'Agra': [27.18, 78.01], 'Lucknow': [26.85, 80.95], 'Kanpur': [26.45, 80.33], 'Varanasi': [25.32, 82.97], 'Patna': [25.59, 85.14], 'Kolkata': [22.57, 88.36], 'Indore': [22.72, 75.86], 'Bhopal': [23.26, 77.41], 'Ahmedabad': [23.02, 72.57], 'Surat': [21.17, 72.83], 'Mumbai': [19.08, 72.88], 'Pune': [18.52, 73.86], 'Nagpur': [21.15, 79.09], 'Hyderabad': [17.39, 78.49], 'Bengaluru': [12.97, 77.59], 'Chennai': [13.08, 80.27] };
 const CNAMES = Object.keys(CITIES);
-const VEHICLES = ['Tata Ace / Mini (1 T)', 'Pickup 407 (2.5 T)', 'LCV 14 ft (4 T)', 'LCV 17 ft (7 T)', 'Truck 19 ft (9 T)', 'Truck 22 ft (12 T)', 'Container 32 ft SXL (7 T)', 'Container 32 ft MXL (15 T)', 'Trailer 40 ft (25 T)', 'Open body 10 wheel (21 T)'];
+const VEHICLES = ['Tata Ace / Mini (1 T)', 'Pickup 407 (2.5 T)', 'LCV 14 ft (4 T)', 'LCV 17 ft (7 T)', 'Truck 19 ft (9 T)', 'Truck 22 ft (12 T)', 'Container 32 ft SXL (7 T)', 'Container 32 ft MXL (15 T)', 'Trailer 40 ft (25 T)', 'Open body 10 wheel (21 T)', 'Open body 14 wheel (30 T)'];
 const MS = [['confirmed', 'Booked'], ['assigned', 'Vehicle assigned'], ['reached_pickup', 'Reached pickup'], ['loaded', 'Loaded'], ['in_transit', 'In transit'], ['reached_destination', 'Reached destination'], ['delivered', 'Delivered']];
 const msIdx = s => MS.findIndex(m => m[0] === s);
 const msName = s => s === 'requested' ? 'Waiting for transporter' : s === 'declined' ? 'Declined by transporter' : (MS[msIdx(s)] || [s, s])[1];
@@ -28,14 +28,13 @@ const capCheck = (veh, w) => { const c = cap(veh); if (!c || !w || w <= c) retur
 const gkm = (pos, city) => { const B = CITIES[city]; if (!pos || !B) return 1e9; const r = x => x * Math.PI / 180, dLa = r(B[0] - pos.lat), dLo = r(B[1] - pos.lng); const h = Math.sin(dLa / 2) ** 2 + Math.cos(r(pos.lat)) * Math.cos(r(B[0])) * Math.sin(dLo / 2) ** 2; return 6371 * 2 * Math.asin(Math.sqrt(h)); };
 const GEO_KM = 20;   // truck within this distance of the city counts as "reached" (we only know the city, not the exact address)
 const bothPaid = b => b.feeStatus?.customer === 'paid' && b.feeStatus?.transporter === 'paid';
-const DEF_CFG = { customerFee: 100, basis: 'freight', freightSlabs: [[10000, 100], [25000, 250], [50000, 500], [0, 1000]], weightSlabs: [[5, 100], [10, 250], [20, 500], [0, 1000]] };
+const DEF_CFG = { limitT: 10, custLow: 100, custHigh: 200, transLow: 100, transHigh: 200, maxWeight: 30 };   // flat fee: up to limitT tonnes → Low, above → High
 function fees(cfg, freight, weight) {
-  const c = Object.assign({}, DEF_CFG, cfg || {});
-  const toArr = sl => Array.isArray(sl) ? sl.map(x => Array.isArray(x) ? x : [x.upto, x.fee]) : [];
-  const pick = (sl, v) => { for (const [lim, f] of sl) if (!lim || v <= lim) return f; return sl.length ? sl[sl.length - 1][1] : 0; };
-  const byF = pick(toArr(c.freightSlabs), +freight), byW = pick(toArr(c.weightSlabs), +weight);
-  return { customer: +c.customerFee, transporter: c.basis === 'weight' ? byW : c.basis === 'higher' ? Math.max(byF, byW) : byF };
+  const c = Object.assign({}, DEF_CFG, cfg || {}), hi = +weight > +c.limitT;
+  return { customer: +(hi ? c.custHigh : c.custLow), transporter: +(hi ? c.transHigh : c.transLow) };
 }
+const feeText = (w) => { const c = Object.assign({}, DEF_CFG, S.cfg); return w === 'customer' ? `${inr(c.custLow)} up to ${c.limitT} T · ${inr(c.custHigh)} above ${c.limitT} T` : `${inr(c.transLow)} up to ${c.limitT} T · ${inr(c.transHigh)} above ${c.limitT} T`; };
+const maxW = () => +(Object.assign({}, DEF_CFG, S.cfg).maxWeight) || 30;
 const slabsOut = sl => sl.map(([upto, fee]) => ({ upto, fee }));   // Firestore can't store nested arrays
 const slabsIn = sl => (sl || []).map(x => Array.isArray(x) ? x : [x.upto, x.fee]);
 function freshness(g) { if (!g || !g.at) return ['No GPS yet', '']; const m = (now() - g.at) / 60000; return m <= 5 ? ['Live', 'g'] : m <= 30 ? ['Delayed', 'a'] : ['GPS offline', 'red']; }
@@ -109,6 +108,7 @@ function render() {
   if (S.view === 'account') { app.innerHTML = accountView(); return; }
   if (S.view === 'admin' && S.admin) { app.innerHTML = adminView(); return; }
   if (!S.profile) { app.innerHTML = S.admin ? adminView() : onboardView(); return; }
+  if (S.profile.role === 'transporter' && !['submitted', 'approved'].includes(S.profile.kycStatus)) { app.innerHTML = kycForm(true); return; }
   app.innerHTML = S.profile.role === 'customer' ? customerView() : transporterView();
   rateBox();
 }
@@ -123,14 +123,58 @@ function loginView() {
     <p class="note">By continuing you agree to the <a href="terms.html">Terms</a> and <a href="privacy.html">Privacy policy</a>.</p></div>`;
 }
 function onboardView() {
-  return `<div class="hero"><div class="title"><h1>Set up your LoadSetu account</h1><p>Choose how you will use LoadSetu. Customers post loads and book trucks. Transporters quote on loads and run the trips.</p></div>
-    <form class="card" id="onb" data-keep><h3>Your business</h3>
-      <label>I am a</label><div class="row"><label class="row" style="margin:0;color:var(--ink)"><input type="radio" name="role" value="customer" checked style="width:auto"> Customer (I need trucks)</label><label class="row" style="margin:0;color:var(--ink)"><input type="radio" name="role" value="transporter" style="width:auto"> Transporter (I have trucks)</label></div>
-      <label for="o_name">Company / business name</label><input id="o_name" required>
-      <div class="grid2"><div><label for="o_mob">Mobile</label><input id="o_mob" inputmode="tel" required value="${esc((S.user.phoneNumber || '').replace('+91', ''))}"></div><div><label for="o_city">City</label><select id="o_city">${CNAMES.map(c => `<option ${c === 'Gurugram' ? 'selected' : ''}>${c}</option>`).join('')}</select></div></div>
-      <div class="grid2"><div><label for="o_gst">GSTIN (optional)</label><input id="o_gst"></div><div><label for="o_extra">Fleet size / company type</label><input id="o_extra" placeholder="e.g. 12 trucks / Manufacturer"></div></div>
-      <p class="note">Verification starts at Tier 1 (mobile verified). LoadSetu upgrades it after checking your documents.</p>
-      <button class="btn red" type="submit">Create account</button></form></div>`;
+  if (!S.onbRole) return `<div class="hero"><div class="title"><h1>Set up your LoadSetu account</h1><p>First tell us how you will use LoadSetu.</p></div>
+    <div class="grid2" style="margin-top:16px"><button class="card choice" data-act="role" data-r="customer"><b>📦 I am a Customer</b><span>I need trucks to send my goods</span></button>
+    <button class="card choice" data-act="role" data-r="transporter"><b>🚚 I am a Transporter</b><span>I have trucks and want loads</span></button></div></div>`;
+  return S.onbRole === 'customer' ? customerForm() : kycForm(false);
+}
+const back = `<button type="button" class="btn sm ghost" data-act="role" data-r="">← Change</button>`;
+function customerForm() {
+  return `<div class="hero"><div class="title"><h1>Customer account</h1><p>Post loads, see transporter rates and track your goods.</p></div>
+    <form class="card" id="onb" data-role="customer" data-keep><div class="row" style="justify-content:space-between"><h3 style="margin:0">Your details</h3>${back}</div>
+      <label for="o_name">Name / company name</label><input id="o_name" required>
+      <div class="grid2"><div><label for="o_mob">Mobile</label><input id="o_mob" inputmode="tel" maxlength="10" pattern="[6-9][0-9]{9}" title="10-digit mobile number" required></div><div><label for="o_mail">Email</label><input id="o_mail" type="email" value="${esc(S.user.email || '')}" required></div></div>
+      <div class="grid2"><div><label for="o_city">City</label><select id="o_city">${CNAMES.map(c => `<option ${c === 'Gurugram' ? 'selected' : ''}>${c}</option>`).join('')}</select></div><div><label for="o_gst">GSTIN (optional)</label><input id="o_gst" maxlength="15" style="text-transform:uppercase"></div></div>
+      <button class="btn red" type="submit" style="margin-top:14px">Create customer account</button></form></div>`;
+}
+function kycForm(existing) {
+  const p = S.profile || {};
+  return `<div class="hero"><div class="title"><h1>Transporter KYC</h1><p>Complete KYC to see customer loads. Your documents are seen only by LoadSetu admin.</p></div>
+    ${p.kycStatus === 'rejected' ? `<div class="lock" style="margin-bottom:12px">Your KYC was not accepted${p.kycNote ? ': <b>' + esc(p.kycNote) + '</b>' : ''}. Please correct and submit again.</div>` : ''}
+    <form class="card" id="${existing ? 'kycF' : 'onb'}" data-role="transporter" data-keep><div class="row" style="justify-content:space-between"><h3 style="margin:0">KYC details</h3>${existing ? '' : back}</div>
+      <label for="o_name">Name / transport company name</label><input id="o_name" required value="${esc(p.name || '')}">
+      <div class="grid2"><div><label for="o_mob">Contact no.</label><input id="o_mob" inputmode="tel" maxlength="10" pattern="[6-9][0-9]{9}" title="10-digit mobile number" required value="${esc(p.mobile || '')}"></div><div><label for="o_mail">Email ID</label><input id="o_mail" type="email" required value="${esc(p.email || S.user.email || '')}"></div></div>
+      <div class="grid2"><div><label for="o_city">City</label><select id="o_city">${CNAMES.map(c => `<option ${c === (p.city || 'Gurugram') ? 'selected' : ''}>${c}</option>`).join('')}</select></div><div><label for="o_vno">Vehicle number (as on RC)</label><input id="o_vno" required placeholder="HR55AB1234" style="text-transform:uppercase"></div></div>
+      <div class="grid2"><div><label for="o_idt">ID proof</label><select id="o_idt"><option value="GSTIN">GST number</option><option value="PAN">PAN</option><option value="Aadhaar">Aadhaar</option></select></div><div><label for="o_idn">ID number</label><input id="o_idn" required style="text-transform:uppercase"></div></div>
+      <p class="small muted" style="margin:4px 0 0">For Aadhaar, only the last 4 digits are saved.</p>
+      <label for="o_rc">Vehicle RC (photo or PDF)</label><input id="o_rc" type="file" accept="image/*,application/pdf" required>
+      <label class="row" style="margin-top:12px;color:var(--ink);font-weight:500"><input type="checkbox" id="o_ok" required style="width:auto"> I confirm these details are correct and allow LoadSetu to verify them.</label>
+      <button class="btn red" type="submit" style="margin-top:14px">Submit KYC</button></form></div>`;
+}
+const ID_RX = { GSTIN: /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/, PAN: /^[A-Z]{5}\d{4}[A-Z]$/, Aadhaar: /^\d{12}$/ };
+async function fileData(file) {
+  if (!file) throw new Error('Please attach the vehicle RC');
+  if (file.type === 'application/pdf') { if (file.size > 700 * 1024) throw new Error('PDF is too big (max 700 KB). Please upload a photo of the RC instead.'); return await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(file); }); }
+  if (!file.type.startsWith('image/')) throw new Error('RC must be a photo or PDF');
+  const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('Could not read this photo')); i.src = URL.createObjectURL(file); });
+  for (const [mx, q] of [[1400, 0.7], [1100, 0.55], [800, 0.5]]) {
+    const s = Math.min(1, mx / Math.max(img.width, img.height)), cv = document.createElement('canvas'); cv.width = Math.round(img.width * s); cv.height = Math.round(img.height * s);
+    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height); const d = cv.toDataURL('image/jpeg', q); if (d.length < 850000) return d;
+  }
+  throw new Error('Photo is too large. Please take a closer photo of the RC.');
+}
+async function saveKyc(isNew) {
+  // read every field first: the screen can redraw while the RC uploads
+  const idType = $('o_idt').value, raw = $('o_idn').value.replace(/\s/g, '').toUpperCase(), vno = $('o_vno').value.replace(/[\s-]/g, '').toUpperCase();
+  const F = { name: $('o_name').value.trim(), mobile: $('o_mob').value.trim(), email: $('o_mail').value.trim(), city: $('o_city').value, file: $('o_rc').files[0] };
+  if (!ID_RX[idType].test(raw)) throw new Error('Please enter a valid ' + (idType === 'GSTIN' ? 'GST number (15 characters)' : idType === 'PAN' ? 'PAN (e.g. ABCDE1234F)' : 'Aadhaar number (12 digits)'));
+  if (!/^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{1,4}$/.test(vno)) throw new Error('Please enter a valid vehicle number, e.g. HR55AB1234');
+  const idNumber = idType === 'Aadhaar' ? 'XXXX XXXX ' + raw.slice(-4) : raw, idMasked = idType === 'Aadhaar' ? idNumber : raw.slice(0, 2) + '•••••' + raw.slice(-3);
+  toast('Uploading RC…'); const rc = await fileData(F.file);
+  await setDoc(doc(db, 'kyc', S.user.uid), { idType, idNumber, vehicleNo: vno, rcFile: rc, rcName: F.file.name, submittedAt: now() });
+  const base = { name: F.name, mobile: F.mobile, email: F.email, city: F.city, idType, idMasked, vehicleNo: vno, gstin: idType === 'GSTIN' ? raw : (S.profile?.gstin || ''), kycStatus: 'submitted', kycAt: now() };
+  if (isNew) { const p = Object.assign({ role: 'transporter', tier: 1, createdAt: now() }, base); await setDoc(doc(db, 'users', S.user.uid), p); S.profile = p; audit('Registered transporter (KYC submitted)', p.name); }
+  else { await updateDoc(doc(db, 'users', S.user.uid), Object.assign({ kycNote: '' }, base)); Object.assign(S.profile, base); audit('KYC submitted', base.name); }
 }
 function accountView() {
   const p = S.profile || {};
@@ -190,11 +234,11 @@ function customerView() {
     <div class="kpis" style="margin-top:20px"><div class="kpi"><b>${mine.filter(l => l.status === 'open').length}</b><span>Open loads</span></div><div class="kpi"><b>${S.quotes.filter(q => q.status === 'pending').length}</b><span>Quotes waiting</span></div><div class="kpi"><b>${bk.filter(b => b.status !== 'delivered').length}</b><span>Active bookings</span></div><div class="kpi"><b>${bk.filter(b => b.status === 'delivered').length}</b><span>Delivered</span></div></div></div>
     <form class="card" id="postLoad" data-keep><h3>Post a load</h3>
       <div class="grid2"><div><label for="l_pick">Pickup</label><select id="l_pick">${CNAMES.map(c => `<option ${c === (S.profile.city || 'Gurugram') ? 'selected' : ''}>${c}</option>`).join('')}</select></div><div><label for="l_drop">Destination</label><select id="l_drop">${CNAMES.map(c => `<option ${c === 'Jaipur' ? 'selected' : ''}>${c}</option>`).join('')}</select></div></div>
-      <div class="grid2"><div><label for="l_mat">Material</label><input id="l_mat" placeholder="e.g. Machine parts" required></div><div><label for="l_wt">Weight (tonnes)</label><input id="l_wt" type="number" min="0.1" step="0.1" required></div></div>
+      <div class="grid2"><div><label for="l_mat">Material</label><input id="l_mat" placeholder="e.g. Machine parts" required></div><div><label for="l_wt">Weight (tonnes)</label><input id="l_wt" type="number" min="0.1" max="${maxW()}" step="0.1" required></div></div>
       <div class="grid2"><div><label for="l_veh">Vehicle type</label><select id="l_veh">${VEHICLES.map(v => `<option>${v}</option>`).join('')}</select></div><div><label for="l_date">Loading date</label><input id="l_date" type="date" value="${today()}" min="${today()}" required></div></div>
       <div class="grid2"><div><label for="l_exp">Expected freight ₹ (optional)</label><input id="l_exp" type="number" min="0" step="100"></div><div><label for="l_notes">Instructions (optional)</label><input id="l_notes" placeholder="e.g. covered body"></div></div>
       <div id="rateBox"></div>
-      <div class="feebox">LoadSetu platform fee for you: <b>${inr(fees(S.cfg, 0, 0).customer)}</b> per confirmed booking.</div>
+      <div class="feebox">LoadSetu platform fee for you: <b>${feeText('customer')}</b> per confirmed booking. Maximum ${maxW()} T per request.</div>
       <div class="row" style="margin-top:12px"><button class="btn red" type="submit">Post load for quotes</button><span class="small muted">or book directly from the rate chart above</span></div></form></div>
     <div class="sec"><h2>My loads</h2>${mine.length ? mine.map(l => loadCard(l, 'customer')).join('') : '<div class="empty">No loads yet. Post your first load above.</div>'}</div>
     <div class="sec"><h2>My bookings & tracking</h2>${bk.length ? bk.map(b => bookingCard(b, 'customer')).join('') : '<div class="empty">Accept a quote to create a booking.</div>'}</div>`;
@@ -217,8 +261,7 @@ function adminView() {
   const B = S.bookings, gmv = B.reduce((s, b) => s + (+b.freight || 0), 0), billed = B.reduce((s, b) => s + (+b.feeCustomer || 0) + (+b.feeTransporter || 0), 0);
   const coll = B.reduce((s, b) => s + (b.feeStatus?.customer === 'paid' ? +b.feeCustomer : 0) + (b.feeStatus?.transporter === 'paid' ? +b.feeTransporter : 0), 0);
   const stale = B.filter(b => b.status !== 'delivered' && b.vehicleNo && freshness(b.gps)[1] !== 'g');
-  const c = Object.assign({}, DEF_CFG, S.cfg); const fsl = slabsIn(c.freightSlabs), wsl = slabsIn(c.weightSlabs);
-  const slab = (n, sl, unit) => sl.map(([lim, f], k) => `<div class="grid2"><div><label for="${n}L${k}">${k < sl.length - 1 ? 'Up to ' + unit : 'Above (keep 0)'}</label><input id="${n}L${k}" type="number" value="${lim}"></div><div><label for="${n}F${k}">Fee ₹</label><input id="${n}F${k}" type="number" value="${f}"></div></div>`).join('');
+  const c = Object.assign({}, DEF_CFG, S.cfg);
   return `<div class="title"><h1>LoadSetu operations</h1><p>All customers, transporters, loads, bookings, GPS freshness and platform fees.</p></div>
     <div class="kpis" style="margin:20px 0"><div class="kpi"><b>${S.loads.filter(l => l.status === 'open').length}</b><span>Open loads</span></div><div class="kpi"><b>${B.length}</b><span>Bookings</span></div><div class="kpi"><b>${B.filter(b => ['reached_pickup', 'loaded', 'in_transit'].includes(b.status)).length}</b><span>On the road</span></div><div class="kpi"><b>${stale.length}</b><span>GPS delayed / offline</span></div>
       <div class="kpi"><b>${inr(gmv)}</b><span>Freight booked (GMV)</span></div><div class="kpi"><b>${inr(billed)}</b><span>Fees billed</span></div><div class="kpi"><b>${inr(coll)}</b><span>Fees collected</span></div><div class="kpi"><b>${inr(billed - coll)}</b><span>Fees pending</span></div></div>
@@ -228,11 +271,13 @@ function adminView() {
         return `<tr><td>${esc(b.bookingId)}<div class="small muted">${dt(b.createdAt)}</div></td><td>${esc(b.pickup)} → ${esc(b.drop)}</td><td>${esc(b.customerName)}<div class="small muted">${esc((S.users.find(u => u.id === b.customerId) || {}).mobile || '')}</div></td><td>${esc(b.transporterName)}<div class="small muted">${esc(b.vehicleNo || '')}</div></td><td>${esc(msName(b.status))}</td><td><span class="pill ${fc}">${fl}</span><div class="small muted">${b.gps ? ago(b.gps.at) : ''}</div></td><td class="num">${inr(b.freight)}</td><td class="num">${fee('customer', b.feeCustomer)}</td><td class="num">${fee('transporter', b.feeTransporter)}</td><td class="small">${b.goodsReceivedAt ? 'Goods recd ✓' : '–'}<br>${b.freightReceived ? 'Freight recd ✓' : 'Freight –'}</td><td><button class="btn sm ghost" data-act="map" data-id="${esc(b.id)}">Map</button></td></tr>`; }).join('')}</table></div>` : '<div class="empty">No bookings yet.</div>'}
       <p class="note">“Mark paid” records a fee received outside the app (UPI/bank). Add a payment gateway later for automatic confirmation.</p></div>
     <div class="sec"><h2>Loads & quotes</h2>${S.loads.length ? `<div class="scroll"><table><tr><th>Route</th><th>Customer</th><th>Material</th><th class="num">Weight</th><th>Date</th><th>Status</th><th class="num">Quotes</th><th class="num">Lowest</th></tr>${S.loads.slice().sort((a, b) => b.createdAt - a.createdAt).map(l => { const q = S.quotes.filter(x => x.loadId === l.id); return `<tr><td>${esc(l.pickup)} → ${esc(l.drop)}</td><td>${esc(l.customerName)}</td><td>${esc(l.material)}</td><td class="num">${esc(l.weight)} T</td><td>${esc(l.loadDate)}</td><td>${esc(l.status)}</td><td class="num">${q.length}</td><td class="num">${q.length ? inr(Math.min(...q.map(x => x.freight))) : '–'}</td></tr>`; }).join('')}</table></div>` : '<div class="empty">No loads yet.</div>'}</div>
-    <div class="sec"><h2>Customers & transporters</h2>${S.users.length ? `<div class="scroll"><table><tr><th>Company</th><th>Role</th><th>Mobile</th><th>City</th><th>GSTIN</th><th>Joined</th><th>Verification</th></tr>${S.users.slice().sort((a, b) => b.createdAt - a.createdAt).map(u => `<tr><td>${esc(u.name)}<div class="small muted">${esc(u.extra || '')}</div></td><td>${esc(u.role)}</td><td>${esc(u.mobile)}</td><td>${esc(u.city)}</td><td>${esc(u.gstin || '–')}</td><td>${dt(u.createdAt)}</td><td><select data-tier="${esc(u.id)}" style="width:auto;padding:6px">${[1, 2, 3].map(t => `<option value="${t}" ${(+u.tier || 1) === t ? 'selected' : ''}>Tier ${t}</option>`).join('')}</select></td></tr>`).join('')}</table></div><p class="note">Tier 1: mobile verified · Tier 2: business & vehicle documents reviewed · Tier 3: field verification done.</p>` : '<div class="empty">No registrations yet.</div>'}</div>
+    <div class="sec"><h2>Customers & transporters</h2>${S.users.length ? `<div class="scroll"><table><tr><th>Company</th><th>Role</th><th>Mobile</th><th>City</th><th>GSTIN / ID</th><th>Joined</th><th>KYC</th><th>Verification</th></tr>${S.users.slice().sort((a, b) => b.createdAt - a.createdAt).map(u => `<tr><td>${esc(u.name)}<div class="small muted">${esc(u.email || u.extra || '')}</div></td><td>${esc(u.role)}</td><td>${esc(u.mobile)}</td><td>${esc(u.city)}</td><td>${esc(u.gstin || u.idMasked || '–')}${u.vehicleNo ? '<div class="small muted">' + esc(u.vehicleNo) + '</div>' : ''}</td><td>${dt(u.createdAt)}</td><td>${u.role === 'transporter' ? `<span class="pill ${u.kycStatus === 'approved' ? 'g' : u.kycStatus === 'submitted' ? 'a' : 'red'}">${esc(u.kycStatus || 'not done')}</span>${u.kycStatus ? ` <button class="btn sm ghost" data-act="kycView" data-id="${esc(u.id)}">View</button>` : ''}` : '–'}</td><td><select data-tier="${esc(u.id)}" style="width:auto;padding:6px">${[1, 2, 3].map(t => `<option value="${t}" ${(+u.tier || 1) === t ? 'selected' : ''}>Tier ${t}</option>`).join('')}</select></td></tr>`).join('')}</table></div><p class="note">Tier 1: mobile verified · Tier 2: business & vehicle documents reviewed · Tier 3: field verification done.</p>` : '<div class="empty">No registrations yet.</div>'}</div>
     <div class="sec"><h2>Platform fee rules</h2><form class="card" id="cfgF" data-keep>
-      <div class="grid3"><div><label for="c_cust">Customer fee per booking ₹</label><input id="c_cust" type="number" value="${c.customerFee}"></div><div><label for="c_basis">Transporter fee based on</label><select id="c_basis"><option value="freight" ${c.basis === 'freight' ? 'selected' : ''}>Agreed freight</option><option value="weight" ${c.basis === 'weight' ? 'selected' : ''}>Load weight</option><option value="higher" ${c.basis === 'higher' ? 'selected' : ''}>Higher of the two</option></select></div></div>
-      <div class="grid2" style="margin-top:8px"><div><h3 style="font-size:16px;margin-top:10px">Freight slabs</h3>${slab('fs', fsl, '₹')}</div><div><h3 style="font-size:16px;margin-top:10px">Weight slabs (tonnes)</h3>${slab('ws', wsl, 'T')}</div></div>
-      <div class="row" style="margin-top:14px"><button class="btn red" type="submit">Save fee rules</button><span class="small muted">Applies to new bookings.</span></div></form></div>
+      <p class="small muted" style="margin-top:0">Flat fee by load weight. Applies to new bookings.</p>
+      <div class="grid3"><div><label for="c_lim">Weight limit (tonnes)</label><input id="c_lim" type="number" step="0.5" value="${c.limitT}"></div><div><label for="c_max">Maximum weight per request (T)</label><input id="c_max" type="number" step="0.5" value="${c.maxWeight}"></div><div></div></div>
+      <div class="grid2"><div><label for="c_cl">Customer fee up to limit ₹</label><input id="c_cl" type="number" value="${c.custLow}"></div><div><label for="c_ch">Customer fee above limit ₹</label><input id="c_ch" type="number" value="${c.custHigh}"></div></div>
+      <div class="grid2"><div><label for="c_tl">Transporter fee up to limit ₹</label><input id="c_tl" type="number" value="${c.transLow}"></div><div><label for="c_th">Transporter fee above limit ₹</label><input id="c_th" type="number" value="${c.transHigh}"></div></div>
+      <div class="row" style="margin-top:14px"><button class="btn red" type="submit">Save fee rules</button></div></form></div>
     <div class="sec"><h2>Transporter rate charts</h2>${S.rates.length ? `<div class="scroll"><table><tr><th>Transporter</th><th>Route</th><th>Vehicle</th><th class="num">Rate</th><th>Status</th><th>Updated</th></tr>${S.rates.slice().sort((x, y) => (x.from + x.to).localeCompare(y.from + y.to)).map(r => `<tr><td>${esc(r.transporterName)}</td><td>${esc(r.from)} → ${esc(r.to)}</td><td>${esc(r.vehicleType)}</td><td class="num">${inr(r.rate)}</td><td>${r.active ? 'showing' : 'paused'}</td><td>${dt(r.updatedAt)}</td></tr>`).join('')}</table></div>` : '<div class="empty">No rates added yet.</div>'}</div>
     <div class="sec"><h2>Audit log</h2>${S.audit.length ? `<div class="scroll"><table><tr><th>Time</th><th>By</th><th>Action</th><th>Entity</th></tr>${S.audit.map(a => `<tr><td>${dt(a.at)}</td><td>${esc(a.actor)} <span class="small muted">${esc(a.role)}</span></td><td>${esc(a.action)}</td><td>${esc(a.entity)}</td></tr>`).join('')}</table></div>` : '<div class="empty">No activity yet.</div>'}</div>`;
 }
@@ -296,13 +341,19 @@ document.addEventListener('submit', async e => {
         $('otpBox').style.display = ''; $('phBtn').textContent = 'Verify OTP'; $('phBtn').disabled = false; $('otp').focus(); toast('OTP sent to +91 ' + ph);
       } else { await confirmation.confirm($('otp').value.trim()); confirmation = null; }
     }
-    if (f.id === 'onb') {
-      const role = f.querySelector('input[name=role]:checked').value;
-      const p = { role, name: $('o_name').value.trim(), mobile: $('o_mob').value.trim(), city: $('o_city').value, gstin: $('o_gst').value.trim(), extra: $('o_extra').value.trim(), tier: 1, createdAt: now() };
-      await setDoc(doc(db, 'users', S.user.uid), p); S.profile = p; audit('Registered ' + role, p.name); document.activeElement.blur(); startData(); toast('Welcome to LoadSetu');
+    if (f.id === 'onb' && f.dataset.role === 'customer') {
+      const gst = $('o_gst').value.trim().toUpperCase(); if (gst && !ID_RX.GSTIN.test(gst)) return toast('Please enter a valid GST number or leave it empty');
+      const p = { role: 'customer', name: $('o_name').value.trim(), mobile: $('o_mob').value.trim(), email: $('o_mail').value.trim(), city: $('o_city').value, gstin: gst, tier: 1, createdAt: now() };
+      await setDoc(doc(db, 'users', S.user.uid), p); S.profile = p; audit('Registered customer', p.name); document.activeElement.blur(); startData(); toast('Welcome to LoadSetu');
+    }
+    if ((f.id === 'onb' && f.dataset.role === 'transporter') || f.id === 'kycF') {
+      const btn = f.querySelector('button[type=submit]'); btn.disabled = true;
+      try { await saveKyc(f.id === 'onb'); } catch (x) { btn.disabled = false; return toast(x.message || String(x)); }
+      document.activeElement.blur(); startData(); toast('KYC submitted. You can now see customer loads.');
     }
     if (f.id === 'postLoad') {
       if ($('l_pick').value === $('l_drop').value) return toast('Pickup and destination must be different');
+      if (+$('l_wt').value > maxW()) return toast('Maximum ' + maxW() + ' T per request. For more, post another request.');
       { const w = capCheck($('l_veh').value, +$('l_wt').value); if (w) return toast(w); }
       await addDoc(collection(db, 'loads'), { customerId: S.user.uid, customerName: S.profile.name, pickup: $('l_pick').value, drop: $('l_drop').value, material: $('l_mat').value.trim(), weight: +$('l_wt').value, vehicleType: $('l_veh').value, loadDate: $('l_date').value, expectedFreight: +$('l_exp').value || 0, notes: $('l_notes').value.trim(), status: 'open', createdAt: now() });
       audit('Posted load', $('l_pick').value + ' → ' + $('l_drop').value); f.reset(); document.activeElement.blur(); toast('Load posted. Transporters can now quote.'); render();
@@ -334,8 +385,8 @@ document.addEventListener('submit', async e => {
       audit('Rate ' + inr(rate), from + ' → ' + to + ' · ' + veh); $('r_rate').value = ''; document.activeElement.blur(); toast('Rate saved. Customers can now book you on this route.');
     }
     if (f.id === 'cfgF') {
-      const c = Object.assign({}, DEF_CFG, S.cfg); const rd = (n, len) => Array.from({ length: len }, (_, k) => ({ upto: +$(n + 'L' + k).value || 0, fee: +$(n + 'F' + k).value || 0 }));
-      await setDoc(doc(db, 'config', 'fees'), { customerFee: +$('c_cust').value || 0, basis: $('c_basis').value, freightSlabs: rd('fs', slabsIn(c.freightSlabs).length), weightSlabs: rd('ws', slabsIn(c.weightSlabs).length) });
+      const v = id => +$(id).value || 0;
+      await setDoc(doc(db, 'config', 'fees'), { limitT: v('c_lim'), maxWeight: v('c_max'), custLow: v('c_cl'), custHigh: v('c_ch'), transLow: v('c_tl'), transHigh: v('c_th') });
       audit('Updated fee rules', 'config/fees'); document.activeElement.blur(); toast('Fee rules saved');
     }
   } catch (err) { console.error(err); toast('Error: ' + (err.code || err.message)); if (f.id === 'phoneF') { $('phBtn').disabled = false; confirmation = null; } }
@@ -347,7 +398,7 @@ document.addEventListener('click', async e => {
   const id = t.dataset.id, act = t.dataset.act;
   try {
     if (act === 'google') { const p = new GoogleAuthProvider(); try { await signInWithPopup(auth, p); } catch (err) { if (/popup/.test(err.code)) await signInWithRedirect(auth, p); else throw err; } }
-    if (act === 'logout') { stopGps(); stopAll(); await signOut(auth); S.view = ''; }
+    if (act === 'logout') { stopGps(); stopAll(); await signOut(auth); S.view = ''; S.onbRole = ''; }
     if (act === 'quote') {
       const l = S.loads.find(x => x.id === id), d = km(l.pickup, l.drop);
       dlg(`<form id="qF" data-id="${esc(id)}"><h3>Quote: ${esc(l.pickup)} → ${esc(l.drop)}</h3><p class="small muted">${esc(l.material)} · ${esc(l.weight)} T · ${esc(l.vehicleType)}${d ? ' · ~' + d + ' km' : ''}${l.expectedFreight ? ' · customer expects ' + inr(l.expectedFreight) : ''}</p>
@@ -393,6 +444,7 @@ document.addEventListener('click', async e => {
     if (act === 'bookRate') {
       const r = S.rates.find(x => x.id === id); const mat = $('l_mat').value.trim(), wt = +$('l_wt').value;
       if (!mat || !wt) { toast('Please enter material and weight first'); ($('l_mat').value ? $('l_wt') : $('l_mat')).focus(); return; }
+      if (wt > maxW()) return toast('Maximum ' + maxW() + ' T per request. For more, post another request.');
       { const w = capCheck(r.vehicleType, wt); if (w) return toast(w); }
       const fe = fees(S.cfg, r.rate, wt), d = new Date(), date = $('l_date').value || today();
       const bid = 'LS-' + String(d.getFullYear()).slice(2) + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0') + '-' + rnd(4).toUpperCase();
@@ -453,6 +505,18 @@ document.addEventListener('click', async e => {
     if (act === 'goodsRecd') { const b = S.bookings.find(x => x.id === id); await updateDoc(doc(db, 'bookings', id), { goodsReceivedAt: now() }); await setStatus(b, 'delivered', false); toast('Delivery confirmed. Please rate the transporter.'); }
     if (act === 'freightRecd') { const b = S.bookings.find(x => x.id === id); await updateDoc(doc(db, 'bookings', id), { freightReceived: true, freightReceivedAt: now() }); audit('Freight payment received', b.bookingId); toast('Freight payment marked as received'); }
     if (act === 'xlsx') exportXlsx();
+    if (act === 'role') { S.onbRole = t.dataset.r; render(); window.scrollTo(0, 0); }
+    if (act === 'kycView') {
+      const u = S.users.find(x => x.id === id), k = (await getDoc(doc(db, 'kyc', id))).data();
+      if (!k) return toast('No KYC documents for this user');
+      const isPdf = String(k.rcFile).startsWith('data:application/pdf');
+      dlg(`<h3>KYC · ${esc(u.name)}</h3><div class="kv" style="flex-direction:column;gap:4px"><span>Contact <b>${esc(u.mobile)}</b> · ${esc(u.email || '')}</span><span>${esc(k.idType)} <b>${esc(k.idNumber)}</b></span><span>Vehicle <b>${esc(k.vehicleNo)}</b></span><span class="small muted">Submitted ${dt(k.submittedAt)}</span></div>
+        ${isPdf ? `<p><a class="btn ghost" download="${esc(k.rcName || 'RC.pdf')}" href="${k.rcFile}">Download RC (PDF)</a></p>` : `<img src="${k.rcFile}" alt="Vehicle RC" style="width:100%;max-height:420px;object-fit:contain;border:1px solid var(--line);border-radius:8px;margin-top:8px">`}
+        <label for="k_note">Reason (only if rejecting)</label><input id="k_note" placeholder="e.g. RC photo not clear">
+        <div class="row" style="margin-top:12px"><button class="btn red" data-act="kycOk" data-id="${esc(id)}">Approve</button><button class="btn ghost" data-act="kycNo" data-id="${esc(id)}">Reject</button><button class="btn ghost" data-close>Close</button></div>`);
+    }
+    if (act === 'kycOk') { const u = S.users.find(x => x.id === id); await updateDoc(doc(db, 'users', id), { kycStatus: 'approved', kycNote: '', tier: Math.max(2, +u.tier || 1) }); audit('KYC approved', u.name); close(); toast('KYC approved'); }
+    if (act === 'kycNo') { const u = S.users.find(x => x.id === id), note = ($('k_note') || {}).value || ''; await updateDoc(doc(db, 'users', id), { kycStatus: 'rejected', kycNote: note.trim() }); audit('KYC rejected', u.name); close(); toast('KYC rejected. The transporter will be asked to submit again.'); }
   } catch (err) { console.error(err); toast('Error: ' + (err.code || err.message)); }
 });
 document.addEventListener('change', async e => {
@@ -490,7 +554,7 @@ async function exportXlsx() {
     Bookings: S.bookings.slice().sort((a, b) => a.createdAt - b.createdAt).map(b => ({ 'Booking ID': b.bookingId, 'Booked on': d(b.createdAt), From: b.pickup, To: b.drop, Material: b.material, 'Weight (T)': b.weight, Vehicle: b.vehicleType, Customer: b.customerName, 'Customer mobile': (S.users.find(u => u.id === b.customerId) || {}).mobile || '', Transporter: b.transporterName, 'Transporter mobile': (S.users.find(u => u.id === b.transporterId) || {}).mobile || '', 'Vehicle no.': b.vehicleNo || '', Driver: b.driverName || '', Status: msName(b.status), 'Freight ₹': b.freight, 'Customer fee ₹': b.feeCustomer, 'Customer fee status': st(b, 'customer'), 'Customer UTR': b.feeClaims?.customer?.utr || '', 'Transporter fee ₹': b.feeTransporter, 'Transporter fee status': st(b, 'transporter'), 'Transporter UTR': b.feeClaims?.transporter?.utr || '', 'Reached pickup': evt(b, 'reached_pickup'), Loaded: evt(b, 'loaded'), 'In transit': evt(b, 'in_transit'), 'Reached destination': evt(b, 'reached_destination'), Delivered: evt(b, 'delivered'), 'Goods received (customer)': d(b.goodsReceivedAt), 'Freight received (transporter)': b.freightReceived ? d(b.freightReceivedAt) || 'Yes' : 'No', Rating: b.rating || '' })),
     Loads: S.loads.map(l => ({ Posted: d(l.createdAt), Customer: l.customerName, From: l.pickup, To: l.drop, Material: l.material, 'Weight (T)': l.weight, Vehicle: l.vehicleType, 'Loading date': l.loadDate, 'Expected ₹': l.expectedFreight || '', Status: l.status })),
     Quotes: S.quotes.map(q => { const l = S.loads.find(x => x.id === q.loadId) || {}; return { Sent: d(q.createdAt), Transporter: q.transporterName, Route: (l.pickup || '') + ' → ' + (l.drop || ''), 'Freight ₹': q.freight, Vehicle: q.vehicleType, Placement: q.placement, Status: q.status }; }),
-    Users: S.users.map(u => ({ Name: u.name, Role: u.role, Mobile: u.mobile, City: u.city, GSTIN: u.gstin || '', Tier: u.tier, Joined: d(u.createdAt) })),
+    Users: S.users.map(u => ({ Name: u.name, Role: u.role, Mobile: u.mobile, Email: u.email || '', City: u.city, GSTIN: u.gstin || '', 'ID proof': u.idType ? u.idType + ' ' + (u.idMasked || '') : '', 'Vehicle no.': u.vehicleNo || '', KYC: u.role === 'transporter' ? (u.kycStatus || 'not done') : '', Tier: u.tier, Joined: d(u.createdAt) })),
     Rates: S.rates.map(r => ({ Transporter: r.transporterName, From: r.from, To: r.to, Vehicle: r.vehicleType, 'Rate ₹': r.rate, Placement: r.placement, Active: r.active ? 'Yes' : 'No' })),
     'Audit log': S.audit.map(a => ({ Time: d(a.at), Who: a.actor, Role: a.role, Action: a.action, About: a.entity }))
   };
