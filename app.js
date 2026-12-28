@@ -22,6 +22,12 @@ const MS = [['confirmed', 'Booked'], ['assigned', 'Vehicle assigned'], ['reached
 const msIdx = s => MS.findIndex(m => m[0] === s);
 const msName = s => s === 'requested' ? 'Waiting for transporter' : s === 'declined' ? 'Declined by transporter' : (MS[msIdx(s)] || [s, s])[1];
 const km = (a, b) => { const A = CITIES[a], B = CITIES[b]; if (!A || !B) return null; const r = x => x * Math.PI / 180, dLa = r(B[0] - A[0]), dLo = r(B[1] - A[1]); const h = Math.sin(dLa / 2) ** 2 + Math.cos(r(A[0])) * Math.cos(r(B[0])) * Math.sin(dLo / 2) ** 2; return Math.round(6371 * 2 * Math.asin(Math.sqrt(h)) * 1.25); };
+const cap = v => { const m = /\(([\d.]+) T\)/.exec(v || ''); return m ? +m[1] : 0; };          // vehicle capacity in tonnes
+const fitVehicles = w => VEHICLES.filter(v => cap(v) >= w);
+const capCheck = (veh, w) => { const c = cap(veh); if (!c || !w || w <= c) return ''; const ok = fitVehicles(w); return `${w} T is more than ${veh} can carry (${c} T). ` + (ok.length ? 'Choose: ' + ok.join(', ') : 'Please split the load into more trucks.'); };
+const gkm = (pos, city) => { const B = CITIES[city]; if (!pos || !B) return 1e9; const r = x => x * Math.PI / 180, dLa = r(B[0] - pos.lat), dLo = r(B[1] - pos.lng); const h = Math.sin(dLa / 2) ** 2 + Math.cos(r(pos.lat)) * Math.cos(r(B[0])) * Math.sin(dLo / 2) ** 2; return 6371 * 2 * Math.asin(Math.sqrt(h)); };
+const GEO_KM = 20;   // truck within this distance of the city counts as "reached" (we only know the city, not the exact address)
+const bothPaid = b => b.feeStatus?.customer === 'paid' && b.feeStatus?.transporter === 'paid';
 const DEF_CFG = { customerFee: 100, basis: 'freight', freightSlabs: [[10000, 100], [25000, 250], [50000, 500], [0, 1000]], weightSlabs: [[5, 100], [10, 250], [20, 500], [0, 1000]] };
 function fees(cfg, freight, weight) {
   const c = Object.assign({}, DEF_CFG, cfg || {});
@@ -58,7 +64,7 @@ function startGps(b) {
     GPS.last = now(); GPS.lastPos = pos;
     const cur = S.bookings.find(x => x.id === GPS.bookingId); if (!cur) return;
     await pushGps(cur, pos);
-  }, err => { toast(err.code === 1 ? 'Please allow location permission for LoadSetu' : 'GPS error: ' + err.message); stopGps(); render(); },
+  }, err => { if (err.code === 1) { toast('Please allow location permission for LoadSetu'); stopGps(); render(); } else toast('GPS signal weak – will keep trying'); },   // keep watching on temporary signal loss
   { enableHighAccuracy: true, maximumAge: 15000, timeout: 30000 });
   toast('Live GPS started. Keep LoadSetu open during the trip.'); render();
 }
@@ -67,6 +73,21 @@ async function pushGps(b, pos) {
   const trail = (b.trail || []).concat([pos]).slice(-120);
   await updateDoc(doc(db, 'bookings', b.id), { gps: pos, trail });
   if (b.token) await updateDoc(doc(db, 'tracking', b.token), { gps: pos, trail, updatedAt: now() }).catch(() => {});
+  if (pos.src === 'manual') return;
+  // automatic milestones from the driver's GPS
+  const dP = gkm(pos, b.pickup), dD = gkm(pos, b.drop);
+  if (b.status === 'assigned' && dP <= GEO_KM) await setStatus(b, 'reached_pickup', true);
+  else if (b.status === 'loaded' && dP > GEO_KM && dD > GEO_KM) await setStatus(b, 'in_transit', true);
+  else if (['loaded', 'in_transit'].includes(b.status) && dD <= GEO_KM) await setStatus(b, 'reached_destination', true);
+}
+async function setStatus(b, s, auto) {
+  if (b.status === s) return;
+  await updateDoc(doc(db, 'bookings', b.id), { status: s, events: (b.events || []).concat([{ s, at: now(), auto: !!auto }]) });
+  b.status = s;
+  if (b.token) await updateDoc(doc(db, 'tracking', b.token), { status: s, updatedAt: now() }).catch(() => {});
+  if (s === 'delivered' && GPS.bookingId === b.id) stopGps();
+  audit((auto ? 'Auto (GPS) milestone: ' : 'Milestone: ') + msName(s), b.bookingId);
+  if (auto) toast('GPS: ' + msName(s));
 }
 
 /* ---------------- render ---------------- */
@@ -140,20 +161,25 @@ function bookingCard(b, mode) {
     actions = mode === 'transporter' ? `<span class="pill a">New booking from your rate chart</span><button class="btn sm red" data-act="reqAccept" data-id="${esc(b.id)}">Accept booking</button><button class="btn sm ghost" data-act="reqDecline" data-id="${esc(b.id)}">Decline</button>` : `<span class="pill a">Waiting for ${esc(b.transporterName)} to confirm</span>`;
   } else if (b.status === 'declined') {
     actions = mode === 'customer' ? `<span class="pill red">Declined by transporter</span><button class="btn sm red" data-act="repost" data-id="${esc(b.id)}">Get other quotes</button>` : `<span class="pill">You declined this booking</span>`;
+  } else if (!bothPaid(b) && b.status !== 'delivered') {
+    const p = w => b.feeStatus?.[w] === 'paid' ? '<span class="pill g">paid ✓</span>' : (b.feeClaims && b.feeClaims[w] ? '<span class="pill a">sent · checking</span>' : '<span class="pill red">due</span>');
+    actions = `<div class="lock">🔒 Trip starts after both LoadSetu fees are confirmed. Customer fee ${p('customer')} · Transporter fee ${p('transporter')}<br><span class="small muted">${mode === 'customer' ? 'After your fee is confirmed you get the transporter\'s mobile number.' : 'After your fee is confirmed you get the customer\'s mobile number.'}</span></div>`;
   } else if (mode === 'transporter' && b.status !== 'delivered') {
     if (!b.vehicleNo) actions = `<button class="btn sm red" data-act="assign" data-id="${esc(b.id)}">Assign vehicle & driver</button>`;
     else { const nx = MS[i + 1]; const on = GPS.bookingId === b.id;
-      actions = `${nx ? `<button class="btn sm red" data-act="ms" data-id="${esc(b.id)}" data-s="${nx[0]}">Mark: ${nx[1]}</button>` : ''}
+      actions = `${b.status === 'reached_destination' && !b.freightReceived ? `<button class="btn sm red" data-act="freightRecd" data-id="${esc(b.id)}">Freight payment received ✓</button>` : ''}${nx ? `<button class="btn sm ${b.status === 'reached_destination' ? 'ghost' : 'red'}" data-act="ms" data-id="${esc(b.id)}" data-s="${nx[0]}">Mark: ${nx[1]}</button>` : ''}
         ${on ? `<span class="live">Live GPS on</span><button class="btn sm ghost" data-act="gpsStop">Stop GPS</button>` : `<button class="btn sm ghost" data-act="gpsStart" data-id="${esc(b.id)}">Start live GPS (this phone)</button>`}
         <button class="btn sm ghost" data-act="gpsman" data-id="${esc(b.id)}">Enter location</button>`; }
   }
+  if (mode === 'customer' && b.status === 'reached_destination') actions = `<span class="small">Truck has reached ${esc(b.drop)}.</span><button class="btn sm red" data-act="goodsRecd" data-id="${esc(b.id)}">Goods received ✓</button>`;
+  if (mode === 'transporter' && b.status === 'delivered' && !b.freightReceived) actions = `<button class="btn sm red" data-act="freightRecd" data-id="${esc(b.id)}">Freight payment received ✓</button>`;
   if (mode === 'customer' && b.status === 'delivered' && !b.rating) actions = `<span class="small">Rate transporter:</span> ${[1, 2, 3, 4, 5].map(r => `<button class="btn sm ghost" data-act="rate" data-id="${esc(b.id)}" data-r="${r}">${r}★</button>`).join('')}`;
   const myFee = mode === 'transporter' ? [b.feeTransporter, b.feeStatus?.transporter] : [b.feeCustomer, b.feeStatus?.customer];
   const showPay = !['requested', 'declined'].includes(b.status);
   return `<div class="item"><div class="top"><div><span class="pill">${esc(b.bookingId)}</span> <span class="route">${esc(b.pickup)} → ${esc(b.drop)}</span></div><div>GPS: <span class="pill ${fc}">${fl}</span> <span class="small muted">${b.gps ? 'updated ' + ago(b.gps.at) : ''}</span></div></div>
     <div class="kv"><span>Freight <b>${inr(b.freight)}</b></span><span>${esc(b.material)} · ${esc(b.weight)} T</span><span>${mode === 'customer' ? 'Transporter <b>' + esc(b.transporterName) + '</b>' : 'Customer <b>' + esc(b.customerName) + '</b>'}</span><span>Vehicle <b>${esc(b.vehicleNo || 'not assigned')}</b>${b.driverName ? ' · ' + esc(b.driverName) : ''}</span>${mode === 'transporter' && b.customerMobile ? `<span>Customer mobile <b>${esc(b.customerMobile)}</b></span>` : ''}${mode === 'customer' && b.transporterMobile ? `<span>Transporter mobile <b>${esc(b.transporterMobile)}</b></span>` : ''}</div>
     <div class="steps">${steps}</div>
-    <div class="row small" style="margin-top:6px"><span>Your platform fee: <b>${inr(myFee[0])}</b> ${myFee[1] === 'paid' ? '<span class="pill g">paid</span>' : (b.feeClaims && b.feeClaims[mode] ? '<span class="pill a">payment sent · checking</span>' : '<span class="pill a">due</span>')}</span>${showPay && myFee[1] !== 'paid' && (mode === 'customer' || mode === 'transporter') ? `<button class="btn sm red" data-act="pay" data-id="${esc(b.id)}" data-w="${mode}">Pay ${inr(myFee[0])} by UPI</button>` : ''}${b.rating ? `<span>Rated ${'★'.repeat(b.rating)}</span>` : ''}</div>
+    <div class="row small" style="margin-top:6px"><span>Your platform fee: <b>${inr(myFee[0])}</b> ${myFee[1] === 'paid' ? '<span class="pill g">paid</span>' : (b.feeClaims && b.feeClaims[mode] ? '<span class="pill a">payment sent · checking</span>' : '<span class="pill a">due</span>')}</span>${showPay && myFee[1] !== 'paid' && (mode === 'customer' || mode === 'transporter') ? `<button class="btn sm red" data-act="pay" data-id="${esc(b.id)}" data-w="${mode}">Pay ${inr(myFee[0])} by UPI</button>` : ''}${b.rating ? `<span>Rated ${'★'.repeat(b.rating)}</span>` : ''}${b.goodsReceivedAt ? '<span class="pill g">Goods received ✓</span>' : ''}${b.freightReceived ? '<span class="pill g">Freight received ✓</span>' : ''}</div>
     <div class="row" style="margin-top:10px"><button class="btn sm ghost" data-act="map" data-id="${esc(b.id)}">View on map</button>${b.token ? `<button class="btn sm ghost" data-act="share" data-id="${esc(b.id)}">Share tracking link</button>` : ''}${actions}</div></div>`;
 }
 
@@ -196,9 +222,10 @@ function adminView() {
   return `<div class="title"><h1>LoadSetu operations</h1><p>All customers, transporters, loads, bookings, GPS freshness and platform fees.</p></div>
     <div class="kpis" style="margin:20px 0"><div class="kpi"><b>${S.loads.filter(l => l.status === 'open').length}</b><span>Open loads</span></div><div class="kpi"><b>${B.length}</b><span>Bookings</span></div><div class="kpi"><b>${B.filter(b => ['reached_pickup', 'loaded', 'in_transit'].includes(b.status)).length}</b><span>On the road</span></div><div class="kpi"><b>${stale.length}</b><span>GPS delayed / offline</span></div>
       <div class="kpi"><b>${inr(gmv)}</b><span>Freight booked (GMV)</span></div><div class="kpi"><b>${inr(billed)}</b><span>Fees billed</span></div><div class="kpi"><b>${inr(coll)}</b><span>Fees collected</span></div><div class="kpi"><b>${inr(billed - coll)}</b><span>Fees pending</span></div></div>
-    <div class="sec"><h2>Bookings & fee ledger</h2>${B.length ? `<div class="scroll"><table><tr><th>Booking</th><th>Route</th><th>Customer</th><th>Transporter</th><th>Status</th><th>GPS</th><th class="num">Freight</th><th class="num">Cust. fee</th><th class="num">Trans. fee</th><th></th></tr>
+    <div class="row" style="margin:-6px 0 18px"><button class="btn red" data-act="xlsx">⬇ Download all records (Excel)</button><span class="small muted">Bookings, fees, freight received, loads, quotes, users, rates and audit log in one file.</span></div>
+    <div class="sec"><h2>Bookings & fee ledger</h2>${B.length ? `<div class="scroll"><table><tr><th>Booking</th><th>Route</th><th>Customer</th><th>Transporter</th><th>Status</th><th>GPS</th><th class="num">Freight</th><th class="num">Cust. fee</th><th class="num">Trans. fee</th><th>Delivery</th><th></th></tr>
       ${B.slice().sort((a, b) => b.createdAt - a.createdAt).map(b => { const [fl, fc] = freshness(b.gps); const fee = (w, a) => `${inr(a)}${b.feeClaims && b.feeClaims[w] && b.feeStatus?.[w] !== 'paid' ? `<div class="small" style="color:var(--amber)">UTR ${esc(b.feeClaims[w].utr)}</div>` : ''} <button class="btn sm ${b.feeStatus?.[w] === 'paid' ? 'ghost' : 'red'}" data-act="fee" data-id="${esc(b.id)}" data-w="${w}">${b.feeStatus?.[w] === 'paid' ? 'paid ✓' : 'mark paid'}</button>`;
-        return `<tr><td>${esc(b.bookingId)}<div class="small muted">${dt(b.createdAt)}</div></td><td>${esc(b.pickup)} → ${esc(b.drop)}</td><td>${esc(b.customerName)}<div class="small muted">${esc(b.customerMobile || '')}</div></td><td>${esc(b.transporterName)}<div class="small muted">${esc(b.vehicleNo || '')}</div></td><td>${esc(msName(b.status))}</td><td><span class="pill ${fc}">${fl}</span><div class="small muted">${b.gps ? ago(b.gps.at) : ''}</div></td><td class="num">${inr(b.freight)}</td><td class="num">${fee('customer', b.feeCustomer)}</td><td class="num">${fee('transporter', b.feeTransporter)}</td><td><button class="btn sm ghost" data-act="map" data-id="${esc(b.id)}">Map</button></td></tr>`; }).join('')}</table></div>` : '<div class="empty">No bookings yet.</div>'}
+        return `<tr><td>${esc(b.bookingId)}<div class="small muted">${dt(b.createdAt)}</div></td><td>${esc(b.pickup)} → ${esc(b.drop)}</td><td>${esc(b.customerName)}<div class="small muted">${esc((S.users.find(u => u.id === b.customerId) || {}).mobile || '')}</div></td><td>${esc(b.transporterName)}<div class="small muted">${esc(b.vehicleNo || '')}</div></td><td>${esc(msName(b.status))}</td><td><span class="pill ${fc}">${fl}</span><div class="small muted">${b.gps ? ago(b.gps.at) : ''}</div></td><td class="num">${inr(b.freight)}</td><td class="num">${fee('customer', b.feeCustomer)}</td><td class="num">${fee('transporter', b.feeTransporter)}</td><td class="small">${b.goodsReceivedAt ? 'Goods recd ✓' : '–'}<br>${b.freightReceived ? 'Freight recd ✓' : 'Freight –'}</td><td><button class="btn sm ghost" data-act="map" data-id="${esc(b.id)}">Map</button></td></tr>`; }).join('')}</table></div>` : '<div class="empty">No bookings yet.</div>'}
       <p class="note">“Mark paid” records a fee received outside the app (UPI/bank). Add a payment gateway later for automatic confirmation.</p></div>
     <div class="sec"><h2>Loads & quotes</h2>${S.loads.length ? `<div class="scroll"><table><tr><th>Route</th><th>Customer</th><th>Material</th><th class="num">Weight</th><th>Date</th><th>Status</th><th class="num">Quotes</th><th class="num">Lowest</th></tr>${S.loads.slice().sort((a, b) => b.createdAt - a.createdAt).map(l => { const q = S.quotes.filter(x => x.loadId === l.id); return `<tr><td>${esc(l.pickup)} → ${esc(l.drop)}</td><td>${esc(l.customerName)}</td><td>${esc(l.material)}</td><td class="num">${esc(l.weight)} T</td><td>${esc(l.loadDate)}</td><td>${esc(l.status)}</td><td class="num">${q.length}</td><td class="num">${q.length ? inr(Math.min(...q.map(x => x.freight))) : '–'}</td></tr>`; }).join('')}</table></div>` : '<div class="empty">No loads yet.</div>'}</div>
     <div class="sec"><h2>Customers & transporters</h2>${S.users.length ? `<div class="scroll"><table><tr><th>Company</th><th>Role</th><th>Mobile</th><th>City</th><th>GSTIN</th><th>Joined</th><th>Verification</th></tr>${S.users.slice().sort((a, b) => b.createdAt - a.createdAt).map(u => `<tr><td>${esc(u.name)}<div class="small muted">${esc(u.extra || '')}</div></td><td>${esc(u.role)}</td><td>${esc(u.mobile)}</td><td>${esc(u.city)}</td><td>${esc(u.gstin || '–')}</td><td>${dt(u.createdAt)}</td><td><select data-tier="${esc(u.id)}" style="width:auto;padding:6px">${[1, 2, 3].map(t => `<option value="${t}" ${(+u.tier || 1) === t ? 'selected' : ''}>Tier ${t}</option>`).join('')}</select></td></tr>`).join('')}</table></div><p class="note">Tier 1: mobile verified · Tier 2: business & vehicle documents reviewed · Tier 3: field verification done.</p>` : '<div class="empty">No registrations yet.</div>'}</div>
@@ -276,12 +303,14 @@ document.addEventListener('submit', async e => {
     }
     if (f.id === 'postLoad') {
       if ($('l_pick').value === $('l_drop').value) return toast('Pickup and destination must be different');
+      { const w = capCheck($('l_veh').value, +$('l_wt').value); if (w) return toast(w); }
       await addDoc(collection(db, 'loads'), { customerId: S.user.uid, customerName: S.profile.name, pickup: $('l_pick').value, drop: $('l_drop').value, material: $('l_mat').value.trim(), weight: +$('l_wt').value, vehicleType: $('l_veh').value, loadDate: $('l_date').value, expectedFreight: +$('l_exp').value || 0, notes: $('l_notes').value.trim(), status: 'open', createdAt: now() });
       audit('Posted load', $('l_pick').value + ' → ' + $('l_drop').value); f.reset(); document.activeElement.blur(); toast('Load posted. Transporters can now quote.'); render();
     }
     if (f.id === 'qF') {
       const l = S.loads.find(x => x.id === f.dataset.id);
-      await addDoc(collection(db, 'quotes'), { loadId: l.id, customerId: l.customerId, transporterId: S.user.uid, transporterName: S.profile.name, transporterTier: S.profile.tier || 1, transporterMobile: S.profile.mobile, freight: +$('q_fr').value, vehicleType: $('q_veh').value, placement: $('q_pl').value, terms: $('q_terms').value.trim(), status: 'pending', createdAt: now() });
+      { const w = capCheck($('q_veh').value, +l.weight); if (w) return toast(w); }
+      await addDoc(collection(db, 'quotes'), { loadId: l.id, customerId: l.customerId, transporterId: S.user.uid, transporterName: S.profile.name, transporterTier: S.profile.tier || 1, freight: +$('q_fr').value, vehicleType: $('q_veh').value, placement: $('q_pl').value, terms: $('q_terms').value.trim(), status: 'pending', createdAt: now() });
       audit('Quoted ' + inr($('q_fr').value), l.pickup + ' → ' + l.drop); close(); toast('Quote sent to the customer');
     }
     if (f.id === 'aF') {
@@ -334,11 +363,11 @@ document.addEventListener('click', async e => {
       const fe = fees(S.cfg, q.freight, l.weight), d = new Date();
       const bid = 'LS-' + String(d.getFullYear()).slice(2) + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0') + '-' + rnd(4).toUpperCase();
       dlg(`<h3>Confirm booking</h3><p>${esc(l.pickup)} → ${esc(l.drop)} with <b>${esc(q.transporterName)}</b></p><div class="feebox">Agreed freight <b>${inr(q.freight)}</b><br>Your LoadSetu fee: <b>${inr(fe.customer)}</b></div>
-        <p class="note">Freight is settled directly between you and the transporter. Your mobile number will be shared with this transporter.</p><div class="row" style="margin-top:12px"><button class="btn red" id="okBook">Confirm booking</button><button class="btn ghost" data-close>Cancel</button></div>`);
+        <p class="note">Freight is settled directly between you and the transporter. Mobile numbers are shared after both LoadSetu fees are confirmed.</p><div class="row" style="margin-top:12px"><button class="btn red" id="okBook">Confirm booking</button><button class="btn ghost" data-close>Cancel</button></div>`);
       $('okBook').onclick = async () => {
         $('okBook').disabled = true; const token = rnd(20);
         const base = { bookingId: bid, customerId: S.user.uid, transporterId: q.transporterId, pickup: l.pickup, drop: l.drop, status: 'confirmed' };
-        const bref = await addDoc(collection(db, 'bookings'), Object.assign({}, base, { loadId: l.id, quoteId: q.id, customerName: S.profile.name, customerMobile: S.profile.mobile, transporterName: q.transporterName, transporterMobile: q.transporterMobile || '', material: l.material, weight: l.weight, vehicleType: q.vehicleType, freight: q.freight, feeCustomer: fe.customer, feeTransporter: fe.transporter, feeStatus: { customer: 'due', transporter: 'due' }, token, events: [{ s: 'confirmed', at: now() }], createdAt: now() }));
+        const bref = await addDoc(collection(db, 'bookings'), Object.assign({}, base, { loadId: l.id, quoteId: q.id, customerName: S.profile.name, transporterName: q.transporterName, material: l.material, weight: l.weight, vehicleType: q.vehicleType, freight: q.freight, feeCustomer: fe.customer, feeTransporter: fe.transporter, feeStatus: { customer: 'due', transporter: 'due' }, token, events: [{ s: 'confirmed', at: now() }], createdAt: now() }));
         await setDoc(doc(db, 'tracking', token), Object.assign({}, base, { updatedAt: now() }));
         await updateDoc(doc(db, 'loads', l.id), { status: 'booked', bookingRef: bref.id });
         for (const x of S.quotes.filter(y => y.loadId === l.id)) await updateDoc(doc(db, 'quotes', x.id), { status: x.id === q.id ? 'accepted' : 'rejected' });
@@ -364,6 +393,7 @@ document.addEventListener('click', async e => {
     if (act === 'bookRate') {
       const r = S.rates.find(x => x.id === id); const mat = $('l_mat').value.trim(), wt = +$('l_wt').value;
       if (!mat || !wt) { toast('Please enter material and weight first'); ($('l_mat').value ? $('l_wt') : $('l_mat')).focus(); return; }
+      { const w = capCheck(r.vehicleType, wt); if (w) return toast(w); }
       const fe = fees(S.cfg, r.rate, wt), d = new Date(), date = $('l_date').value || today();
       const bid = 'LS-' + String(d.getFullYear()).slice(2) + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0') + '-' + rnd(4).toUpperCase();
       const form = { pickup: $('l_pick').value, drop: $('l_drop').value, material: mat, weight: wt, vehicleType: r.vehicleType, loadDate: date, notes: $('l_notes').value.trim() };
@@ -375,7 +405,7 @@ document.addEventListener('click', async e => {
         $('okRate').disabled = true; const token = rnd(20);
         const lref = await addDoc(collection(db, 'loads'), Object.assign({ customerId: S.user.uid, customerName: S.profile.name, expectedFreight: r.rate, status: 'open', createdAt: now() }, form));
         const base = { bookingId: bid, customerId: S.user.uid, transporterId: r.transporterId, pickup: form.pickup, drop: form.drop, status: 'requested' };
-        const bref = await addDoc(collection(db, 'bookings'), Object.assign({}, base, { loadId: lref.id, rateId: r.id, customerName: S.profile.name, customerMobile: S.profile.mobile, transporterName: r.transporterName, transporterMobile: '', material: form.material, weight: form.weight, vehicleType: r.vehicleType, freight: r.rate, feeCustomer: fe.customer, feeTransporter: fe.transporter, feeStatus: { customer: 'due', transporter: 'due' }, token, events: [{ s: 'requested', at: now() }], createdAt: now() }));
+        const bref = await addDoc(collection(db, 'bookings'), Object.assign({}, base, { loadId: lref.id, rateId: r.id, customerName: S.profile.name, transporterName: r.transporterName, material: form.material, weight: form.weight, vehicleType: r.vehicleType, freight: r.rate, feeCustomer: fe.customer, feeTransporter: fe.transporter, feeStatus: { customer: 'due', transporter: 'due' }, token, events: [{ s: 'requested', at: now() }], createdAt: now() }));
         await setDoc(doc(db, 'tracking', token), Object.assign({}, base, { updatedAt: now() }));
         await updateDoc(doc(db, 'loads', lref.id), { status: 'booked', bookingRef: bref.id });
         audit('Rate booking sent ' + bid, inr(r.rate)); $('postLoad') && $('postLoad').reset(); close(); toast('Booking sent to ' + r.transporterName + '. You will be notified when confirmed.');
@@ -383,7 +413,7 @@ document.addEventListener('click', async e => {
     }
     if (act === 'reqAccept') {
       const b = S.bookings.find(x => x.id === id);
-      await updateDoc(doc(db, 'bookings', id), { status: 'confirmed', transporterMobile: S.profile.mobile, events: (b.events || []).concat([{ s: 'confirmed', at: now() }]) });
+      await updateDoc(doc(db, 'bookings', id), { status: 'confirmed', events: (b.events || []).concat([{ s: 'confirmed', at: now() }]) });
       if (b.token) await updateDoc(doc(db, 'tracking', b.token), { status: 'confirmed', updatedAt: now() });
       audit('Accepted rate booking', b.bookingId); toast('Booking accepted. Now assign the vehicle.');
     }
@@ -399,10 +429,7 @@ document.addEventListener('click', async e => {
     if (act === 'assign') dlg(`<form id="aF" data-id="${esc(id)}"><h3>Assign vehicle & driver</h3><label for="a_veh">Vehicle registration no.</label><input id="a_veh" placeholder="HR55AB1234" required><label for="a_drv">Driver name</label><input id="a_drv" required><p class="note">The driver's own phone number is not shown to the customer.</p><div class="row" style="margin-top:12px"><button class="btn red">Assign</button><button type="button" class="btn ghost" data-close>Cancel</button></div></form>`);
     if (act === 'ms') {
       const b = S.bookings.find(x => x.id === id), s = t.dataset.s;
-      await updateDoc(doc(db, 'bookings', id), { status: s, events: (b.events || []).concat([{ s, at: now() }]) });
-      if (b.token) await updateDoc(doc(db, 'tracking', b.token), { status: s, updatedAt: now() });
-      if (s === 'delivered' && GPS.bookingId === id) stopGps();
-      audit('Milestone: ' + msName(s), b.bookingId); toast(msName(s));
+      await setStatus(b, s, false); toast(msName(s));
     }
     if (act === 'gpsStart') startGps(S.bookings.find(x => x.id === id));
     if (act === 'gpsStop') { stopGps(); toast('Live GPS stopped'); render(); }
@@ -415,7 +442,17 @@ document.addEventListener('click', async e => {
       else { try { await navigator.clipboard.writeText(url); toast('Tracking link copied'); } catch (x) { dlg(`<h3>Tracking link</h3><input value="${esc(url)}" readonly><div class="row" style="margin-top:12px"><a class="btn red" href="https://wa.me/?text=${encodeURIComponent(text)}" style="text-decoration:none">Send on WhatsApp</a><button class="btn ghost" data-close>Close</button></div>`); } }
     }
     if (act === 'rate') { await updateDoc(doc(db, 'bookings', id), { rating: +t.dataset.r }); toast('Thanks for rating'); }
-    if (act === 'fee') { const b = S.bookings.find(x => x.id === id), w = t.dataset.w, paid = b.feeStatus?.[w] === 'paid'; await updateDoc(doc(db, 'bookings', id), { feeStatus: Object.assign({}, b.feeStatus, { [w]: paid ? 'due' : 'paid' }) }); audit((paid ? 'Unmarked ' : 'Marked ') + w + ' fee paid', b.bookingId); }
+    if (act === 'fee') {
+      const b = S.bookings.find(x => x.id === id), w = t.dataset.w, paid = b.feeStatus?.[w] === 'paid';
+      // a party gets the other side's mobile number only after its own fee is confirmed
+      const other = w === 'customer' ? b.transporterId : b.customerId, mob = (S.users.find(u => u.id === other) || {}).mobile || '';
+      const upd = { feeStatus: Object.assign({}, b.feeStatus, { [w]: paid ? 'due' : 'paid' }) };
+      upd[w === 'customer' ? 'transporterMobile' : 'customerMobile'] = paid ? '' : mob;
+      await updateDoc(doc(db, 'bookings', id), upd); audit((paid ? 'Unmarked ' : 'Marked ') + w + ' fee paid', b.bookingId);
+    }
+    if (act === 'goodsRecd') { const b = S.bookings.find(x => x.id === id); await updateDoc(doc(db, 'bookings', id), { goodsReceivedAt: now() }); await setStatus(b, 'delivered', false); toast('Delivery confirmed. Please rate the transporter.'); }
+    if (act === 'freightRecd') { const b = S.bookings.find(x => x.id === id); await updateDoc(doc(db, 'bookings', id), { freightReceived: true, freightReceivedAt: now() }); audit('Freight payment received', b.bookingId); toast('Freight payment marked as received'); }
+    if (act === 'xlsx') exportXlsx();
   } catch (err) { console.error(err); toast('Error: ' + (err.code || err.message)); }
 });
 document.addEventListener('change', async e => {
@@ -441,6 +478,26 @@ function startData() {
 }
 // switching between admin and own view needs different listeners
 document.addEventListener('click', e => { const n = e.target.closest('[data-nav]'); if (n && S.admin && S.profile) setTimeout(startData, 0); });
+
+/* ---------------- Excel export (admin) ---------------- */
+async function exportXlsx() {
+  if (!window.XLSX) { toast('Preparing Excel…'); await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'; s.onload = ok; s.onerror = no; document.head.appendChild(s); }).catch(() => {}); }
+  if (!window.XLSX) return toast('Could not load Excel tool. Check internet and try again.');
+  const d = t => t ? new Date(t).toLocaleString('en-IN') : '';
+  const st = (b, w) => b.feeStatus?.[w] === 'paid' ? 'Paid' : (b.feeClaims && b.feeClaims[w] ? 'Sent, checking' : 'Due');
+  const evt = (b, s) => { const e = (b.events || []).find(x => x.s === s); return e ? d(e.at) : ''; };
+  const sheets = {
+    Bookings: S.bookings.slice().sort((a, b) => a.createdAt - b.createdAt).map(b => ({ 'Booking ID': b.bookingId, 'Booked on': d(b.createdAt), From: b.pickup, To: b.drop, Material: b.material, 'Weight (T)': b.weight, Vehicle: b.vehicleType, Customer: b.customerName, 'Customer mobile': (S.users.find(u => u.id === b.customerId) || {}).mobile || '', Transporter: b.transporterName, 'Transporter mobile': (S.users.find(u => u.id === b.transporterId) || {}).mobile || '', 'Vehicle no.': b.vehicleNo || '', Driver: b.driverName || '', Status: msName(b.status), 'Freight ₹': b.freight, 'Customer fee ₹': b.feeCustomer, 'Customer fee status': st(b, 'customer'), 'Customer UTR': b.feeClaims?.customer?.utr || '', 'Transporter fee ₹': b.feeTransporter, 'Transporter fee status': st(b, 'transporter'), 'Transporter UTR': b.feeClaims?.transporter?.utr || '', 'Reached pickup': evt(b, 'reached_pickup'), Loaded: evt(b, 'loaded'), 'In transit': evt(b, 'in_transit'), 'Reached destination': evt(b, 'reached_destination'), Delivered: evt(b, 'delivered'), 'Goods received (customer)': d(b.goodsReceivedAt), 'Freight received (transporter)': b.freightReceived ? d(b.freightReceivedAt) || 'Yes' : 'No', Rating: b.rating || '' })),
+    Loads: S.loads.map(l => ({ Posted: d(l.createdAt), Customer: l.customerName, From: l.pickup, To: l.drop, Material: l.material, 'Weight (T)': l.weight, Vehicle: l.vehicleType, 'Loading date': l.loadDate, 'Expected ₹': l.expectedFreight || '', Status: l.status })),
+    Quotes: S.quotes.map(q => { const l = S.loads.find(x => x.id === q.loadId) || {}; return { Sent: d(q.createdAt), Transporter: q.transporterName, Route: (l.pickup || '') + ' → ' + (l.drop || ''), 'Freight ₹': q.freight, Vehicle: q.vehicleType, Placement: q.placement, Status: q.status }; }),
+    Users: S.users.map(u => ({ Name: u.name, Role: u.role, Mobile: u.mobile, City: u.city, GSTIN: u.gstin || '', Tier: u.tier, Joined: d(u.createdAt) })),
+    Rates: S.rates.map(r => ({ Transporter: r.transporterName, From: r.from, To: r.to, Vehicle: r.vehicleType, 'Rate ₹': r.rate, Placement: r.placement, Active: r.active ? 'Yes' : 'No' })),
+    'Audit log': S.audit.map(a => ({ Time: d(a.at), Who: a.actor, Role: a.role, Action: a.action, About: a.entity }))
+  };
+  const wb = XLSX.utils.book_new();
+  for (const [n, rows] of Object.entries(sheets)) { const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ Note: 'No records yet' }]); ws['!cols'] = Object.keys(rows[0] || { Note: 1 }).map(k => ({ wch: Math.max(12, k.length + 2) })); XLSX.utils.book_append_sheet(wb, ws, n); }
+  XLSX.writeFile(wb, 'LoadSetu-records-' + today() + '.xlsx'); toast('Excel downloaded');
+}
 
 /* ---------------- boot ---------------- */
 const tok = new URLSearchParams(location.search).get('t');
